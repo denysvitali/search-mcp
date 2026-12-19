@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -32,14 +33,14 @@ type Service struct {
 	// providerTimeout bounds one provider attempt, including its rate-limit wait.
 	// A zero value disables the per-provider deadline.
 	providerTimeout time.Duration
-	reserve         string
+	reserves        []string
 }
 
 // ServiceOptions configures a Service without forcing callers to grow the
 // positional NewService constructor every time a reliability knob is added.
 type ServiceOptions struct {
-	// Reserve participates only after the regular providers have no usable hits.
-	Reserve           string
+	// Reserves run in order only after the regular providers have no usable hits.
+	Reserves          []string
 	RequestsPerSecond float64
 	Burst             int
 	ProviderTimeout   time.Duration
@@ -88,7 +89,7 @@ func NewServiceWithOptions(providers []Provider, opts ServiceOptions) (*Service,
 	}
 
 	s := &Service{
-		reserve:         opts.Reserve,
+		reserves:        slices.Clone(opts.Reserves),
 		providers:       make(map[string]Provider, len(providers)),
 		limiters:        make(map[string]*rate.Limiter, len(providers)),
 		logger:          logger,
@@ -104,10 +105,16 @@ func NewServiceWithOptions(providers []Provider, opts ServiceOptions) (*Service,
 		s.limiters[name] = rate.NewLimiter(rate.Limit(requestsPerSecond), burst)
 	}
 
-	if s.reserve != "" && s.providers[s.reserve] == nil {
-		return nil, fmt.Errorf("unknown reserve provider %q", s.reserve)
+	for i, name := range s.reserves {
+		if s.providers[name] == nil || slices.Contains(s.reserves[:i], name) {
+			return nil, fmt.Errorf("invalid reserve provider %q", name)
+		}
 	}
 	return s, nil
+}
+
+func (s *Service) primaryNames() []string {
+	return slices.DeleteFunc(s.ProviderNames(), func(name string) bool { return slices.Contains(s.reserves, name) })
 }
 
 func (s *Service) ProviderNames() []string {
@@ -188,14 +195,10 @@ func (s *Service) Search(ctx context.Context, req Request) (Response, error) {
 	// remaining providers sorted by name. Any failure or empty selection falls
 	// through to the next provider.
 	order := []string{primary}
-	for _, name := range s.ProviderNames() {
-		if name != primary && name != s.reserve {
+	for _, name := range append(s.primaryNames(), s.reserves...) {
+		if name != primary {
 			order = append(order, name)
 		}
-	}
-
-	if s.reserve != "" && s.reserve != primary {
-		order = append(order, s.reserve)
 	}
 	var errs []error
 	var emptyResp *Response

@@ -50,7 +50,7 @@ type CircuitBreaker struct {
 	generation   uint64
 	state        breakerState
 	failures     int
-	openedAt     time.Time
+	retryAt      time.Time
 	halfOpenBusy bool // a half-open trial is in flight
 	// lastErr is the most recent failure, retained so provider_status can report
 	// why a provider is degraded rather than only that it is.
@@ -116,7 +116,7 @@ func (c *CircuitBreaker) beforeCall() (uint64, error) {
 
 	switch c.state {
 	case stateOpen:
-		if c.opts.now().Sub(c.openedAt) >= c.opts.Cooldown {
+		if !c.opts.now().Before(c.retryAt) {
 			// Transition to half-open and let this single call be the trial.
 			c.state = stateHalfOpen
 			c.generation++
@@ -171,20 +171,22 @@ func (c *CircuitBreaker) afterCall(generation uint64, err error, canceled bool) 
 	}
 	c.lastErr = err
 
-	switch c.state {
-	case stateHalfOpen:
-		// Trial failed: re-open and restart the cooldown.
-		c.state = stateOpen
-		c.generation++
-		c.openedAt = c.opts.now()
-		recordBreakerTransition(c.inner.Name(), "open")
-	default: // stateClosed
+	var limited *search.RateLimitedError
+	cooldown := c.opts.Cooldown
+	hasHint := errors.As(err, &limited) && limited.RetryAfter > 0
+	if hasHint {
+		// Bound untrusted headers so an invalid date cannot disable a backend indefinitely.
+		cooldown = max(cooldown, min(limited.RetryAfter, 24*time.Hour))
+	}
+	if c.state == stateClosed {
 		c.failures++
-		if c.failures >= c.opts.Threshold {
-			c.state = stateOpen
-			c.generation++
-			c.openedAt = c.opts.now()
-			recordBreakerTransition(c.inner.Name(), "open")
+		// Explicit challenges and retry hints warrant a pause immediately.
+		if !errors.Is(err, search.ErrBlocked) && !hasHint && c.failures < c.opts.Threshold {
+			return
 		}
 	}
+	c.state = stateOpen
+	c.generation++
+	c.retryAt = c.opts.now().Add(cooldown)
+	recordBreakerTransition(c.inner.Name(), "open")
 }

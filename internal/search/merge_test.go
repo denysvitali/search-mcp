@@ -157,7 +157,7 @@ func TestFuseResultsDropsInvalidURLsAndRepairsMissingTitles(t *testing.T) {
 func TestReserveOnlyAfterEmptySelection(t *testing.T) {
 	primary := &fanoutStub{name: "main", results: []Result{{URL: "https://example.org"}}}
 	reserve := &fanoutStub{name: "backup", results: []Result{{URL: "https://other.org"}}}
-	svc, err := NewServiceWithOptions([]Provider{primary, reserve}, ServiceOptions{Reserve: "backup", Burst: 5})
+	svc, err := NewServiceWithOptions([]Provider{primary, reserve}, ServiceOptions{Reserves: []string{"backup"}, Burst: 5})
 	if err != nil {
 		t.Fatal(err)
 	}

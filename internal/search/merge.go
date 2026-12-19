@@ -26,10 +26,7 @@ const rrfK = 60
 // with reciprocal rank fusion, deduplicating by normalized URL. Providers
 // that fail are skipped; the call only errors when every provider fails.
 func (s *Service) searchAll(ctx context.Context, span trace.Span, req Request) (Response, error) {
-	names := s.ProviderNames()
-	if i := slices.Index(names, s.reserve); i >= 0 {
-		names = slices.Delete(names, i, i+1)
-	}
+	names := s.primaryNames()
 	span.SetAttributes(attribute.Bool("search.fanout", true))
 
 	type outcome struct {
@@ -76,14 +73,17 @@ func (s *Service) searchAll(ctx context.Context, span trace.Span, req Request) (
 	} else {
 		merged = selectResults(fuseResults(responses, 0), req)
 	}
-	if len(merged) == 0 && s.reserve != "" {
+	for _, name := range s.reserves {
+		if len(merged) > 0 {
+			break
+		}
 		attempt := req
-		attempt.Provider = s.reserve
+		attempt.Provider = name
 		resp, err := s.searchOne(ctx, span, attempt)
 		if ctx.Err() != nil {
 			return Response{}, ctx.Err()
 		}
-		collect(outcome{name: s.reserve, resp: resp, err: err})
+		collect(outcome{name: name, resp: resp, err: err})
 		if err == nil {
 			merged = selectResults(resp.Results, req)
 		}

@@ -23,7 +23,7 @@ func imageSearch(ctx context.Context, svc *search.Service, args imageArgs) (sear
 }
 
 func registerImageSearch(s *mcp.Server) {
-	svc, setupErr := buildService(newLogger(), images.Providers(), "")
+	svc, setupErr := buildService(newLogger(), images.Providers(), nil)
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "image_search",
 		Description: "Find images on Wikimedia Commons and Openverse. Returns direct URLs, previews and source pages when available. Verify licenses on source pages. No guaranteed safe search.",
@@ -47,7 +47,7 @@ func init() {
 		Short: "Find images and source pages (JSON)",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			svc, err := buildService(newLogger(), images.Providers(), "")
+			svc, err := buildService(newLogger(), images.Providers(), nil)
 			if err != nil {
 				return err
 			}

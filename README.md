@@ -56,9 +56,26 @@ export SEARCH_MCP_TAVILY_API_KEY='your-free-key'
 search-mcp search "James Webb telescope discoveries" --provider tavily
 ```
 
-Configured API providers join default fan-out, so they consume their search
-allowance on each uncached query. Use `--provider serper` or `--provider tavily`
-to try that API first; ordinary provider fallback still applies.
+### Keeping API costs low
+
+For a free first attempt, leave the provider unset. DuckDuckGo and Yahoo run
+in parallel. If neither returns usable hits after filtering, the server tries
+configured keyed APIs one by one in this order — Brave, Kagi, Exa, Serper and
+Tavily. It stops at the first usable result set. Wikipedia remains the last
+resort with the default keyless list. Retries and pagination can still use
+additional credits.
+
+For a single paid backup, set only `SEARCH_MCP_BRAVE_API_KEY` in the server
+environment. To prefer DuckDuckGo on each query, set
+`SEARCH_MCP_PROVIDER=duckduckgo`. The response identifies which service
+actually returned the results. A named API such as `--provider brave` runs
+first. Use `--paid-fanout` or `SEARCH_MCP_PAID_FANOUT=true` to include all
+configured APIs in the initial parallel search.
+
+A challenge pauses the affected provider immediately for the breaker cooldown
+(default 30 seconds). The next request after cooldown tests recovery. A
+`Retry-After` that exceeds the request budget triggers immediate fallback
+and can extend the pause up to 24 hours. This state lives in the server process.
 
 ### Existing optional API integrations (enabled only when configured)
 
@@ -115,6 +132,7 @@ Config can be set with flags, environment variables prefixed with `SEARCH_MCP_`,
 Useful settings:
 
 ```yaml
+paid_fanout: false
 provider: ""            # "" or "all" fans out; a name selects one provider
 providers:              # keyless providers to enable
   - duckduckgo

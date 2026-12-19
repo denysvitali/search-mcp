@@ -69,6 +69,7 @@ func init() {
 	rootCmd.PersistentFlags().String("config", "", "config file")
 	rootCmd.PersistentFlags().String("provider", "", "search provider for a single query (\"all\" fans out; empty fans out too)")
 	rootCmd.PersistentFlags().StringSlice("providers", defaultKeylessProviders, "keyless providers to enable (keyed providers are enabled by their API key)")
+	rootCmd.PersistentFlags().Bool("paid-fanout", false, "include keyed APIs in parallel searches instead of using them as fallbacks")
 	rootCmd.PersistentFlags().String("brave-api-key", "", "Brave Search API key")
 	rootCmd.PersistentFlags().String("brave-endpoint", "", "Brave Search API endpoint")
 	rootCmd.PersistentFlags().String("kagi-api-key", "", "Kagi Search API key")
@@ -115,6 +116,7 @@ func init() {
 	_ = viper.BindPFlag("config", rootCmd.PersistentFlags().Lookup("config"))
 	_ = viper.BindPFlag("provider", rootCmd.PersistentFlags().Lookup("provider"))
 	_ = viper.BindPFlag("providers", rootCmd.PersistentFlags().Lookup("providers"))
+	_ = viper.BindPFlag("paid_fanout", rootCmd.PersistentFlags().Lookup("paid-fanout"))
 	_ = viper.BindPFlag("brave_api_key", rootCmd.PersistentFlags().Lookup("brave-api-key"))
 	_ = viper.BindPFlag("brave_endpoint", rootCmd.PersistentFlags().Lookup("brave-endpoint"))
 	_ = viper.BindPFlag("kagi_api_key", rootCmd.PersistentFlags().Lookup("kagi-api-key"))
@@ -259,10 +261,10 @@ func newSearchService(logger logrus.FieldLogger) (*search.Service, error) {
 	if err != nil {
 		return nil, err
 	}
-	reserve := ""
-	if !viper.IsSet("providers") {
-		reserve = "wikipedia"
-		enabledKeyless[reserve] = true
+	var reserves []string
+	autoWiki := !viper.IsSet("providers")
+	if autoWiki {
+		enabledKeyless["wikipedia"] = true
 	}
 	configured := []struct {
 		name, key, endpoint string
@@ -295,17 +297,23 @@ func newSearchService(logger logrus.FieldLogger) (*search.Service, error) {
 			return nil, fmt.Errorf("%s provider: %w", cfg.name, err)
 		}
 		providers = append(providers, p)
+		if cfg.key != "" && !viper.GetBool("paid_fanout") {
+			reserves = append(reserves, cfg.name)
+		}
 	}
-	return buildService(logger, providers, reserve)
+	if autoWiki {
+		reserves = append(reserves, "wikipedia")
+	}
+	return buildService(logger, providers, reserves)
 }
 
-func buildService(logger logrus.FieldLogger, providers []search.Provider, reserve string) (*search.Service, error) {
+func buildService(logger logrus.FieldLogger, providers []search.Provider, reserves []string) (*search.Service, error) {
 	cfg := resilienceConfig()
 	for i, p := range providers {
 		providers[i] = resilience.Wrap(p, cfg)
 	}
 	return search.NewServiceWithOptions(providers, search.ServiceOptions{
-		Reserve:           reserve,
+		Reserves:          reserves,
 		RequestsPerSecond: viper.GetFloat64("rate_rps"),
 		Burst:             viper.GetInt("rate_burst"),
 		ProviderTimeout:   viper.GetDuration("provider_timeout"),

@@ -75,17 +75,6 @@ func (d *DuckDuckGo) Search(ctx context.Context, req search.Request) (search.Res
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(common.LimitedBody(resp.Body))
-	if err != nil {
-		return search.Response{}, fmt.Errorf("read duckduckgo response: %w", err)
-	}
-
-	// Status 202 with an "anomaly" body is DDG's soft block; the more common
-	// failure mode is a 200 that still contains anomaly.js. Treat both as the
-	// same condition so callers fall back to another provider.
-	if common.IsChallengePage(body) {
-		return search.Response{}, common.ErrChallenge("duckduckgo")
-	}
 	switch resp.StatusCode {
 	case http.StatusForbidden:
 		return search.Response{}, fmt.Errorf("duckduckgo returned http 403; request blocked by upstream: %w", provider.ErrBlocked)
@@ -96,6 +85,13 @@ func (d *DuckDuckGo) Search(ctx context.Context, req search.Request) (search.Res
 		return search.Response{}, fmt.Errorf("duckduckgo search failed: status %d", resp.StatusCode)
 	}
 
+	body, err := io.ReadAll(common.LimitedBody(resp.Body))
+	if err != nil {
+		return search.Response{}, fmt.Errorf("read duckduckgo response: %w", err)
+	}
+	if resp.StatusCode == http.StatusAccepted && common.IsChallengePage(body) {
+		return search.Response{}, common.ErrChallenge(d.Name())
+	}
 	doc, err := html.Parse(bytes.NewReader(body))
 	if err != nil {
 		return search.Response{}, fmt.Errorf("parse duckduckgo html: %w", err)
@@ -106,6 +102,11 @@ func (d *DuckDuckGo) Search(ctx context.Context, req search.Request) (search.Res
 		count = 10
 	}
 	results, found := extractDuckResults(doc, count)
+	// Queries and snippets can quote challenge text. Valid organic rows
+	// are stronger evidence than a substring anywhere in the response.
+	if len(results) == 0 && common.IsChallengePage(body) {
+		return search.Response{}, common.ErrChallenge(d.Name())
+	}
 	if !found {
 		// A genuine zero-match query still renders div.results with a "No results
 		// found" notice, so a missing container means an unrecognised block or
@@ -268,11 +269,11 @@ func unwrapDuckURL(href string) string {
 	if err != nil {
 		return href
 	}
-	if strings.HasSuffix(u.Host, "duckduckgo.com") && strings.HasPrefix(u.Path, "/l/") {
+	host := strings.ToLower(u.Hostname())
+	if (host == "duckduckgo.com" || strings.HasSuffix(host, ".duckduckgo.com") || strings.HasPrefix(href, "/l/")) && strings.HasPrefix(u.Path, "/l/") {
 		if uddg := u.Query().Get("uddg"); uddg != "" {
-			if decoded, err := url.QueryUnescape(uddg); err == nil {
-				return decoded
-			}
+			// Query already decoded the wrapper. Decoding twice corrupts
+			// literal plus signs and escaped path separators in the target.
 			return uddg
 		}
 	}

@@ -35,7 +35,7 @@ Two entry points share one `search.Service`:
 
 **An empty `Request.Provider` means fan-out** (`AllProviders`, i.e. `"all"`), not "pick the first provider". `searchAll` (`merge.go`) queries primary providers in parallel, merges with reciprocal rank fusion (`rrfK = 60`) deduplicating on `normalizeResultURL`, and reports the providers that failed in `Response.Degraded`. This is the default because every public backend fails independently and often.
 
-When a provider *is* named, `Search` walks a **deterministic order** — the requested provider first, then remaining primary providers sorted by name, then the reserve — falling through on **any** error except caller cancellation (`isFallbackWorthy` in `service.go`). That deliberately includes `resilience.ErrCircuitOpen`, upstream 5xx, transport errors and parse failures: they are all per-provider conditions, and an earlier narrower rule meant an open breaker on the primary killed every search for the whole cooldown. Caller errors (empty query, unknown provider) return before the loop and stay terminal. When everything fails, `joinProviderErrors` wraps one `"<name>: <reason>"` per provider via `errors.Join`.
+When a provider *is* named, `Search` walks a **deterministic order** — the requested provider first, then remaining primary providers sorted by name, then ordered reserves — falling through on **any** error except caller cancellation (`isFallbackWorthy` in `service.go`). That deliberately includes `resilience.ErrCircuitOpen`, upstream 5xx, transport errors and parse failures: they are all per-provider conditions, and an earlier narrower rule meant an open breaker on the primary killed every search for the whole cooldown. Caller errors (empty query, unknown provider) return before the loop and stay terminal. When everything fails, `joinProviderErrors` wraps one `"<name>: <reason>"` per provider via `errors.Join`.
 
 Context cancellation/deadline aborts the loop immediately and surfaces `ctx.Err()`, never masked by a provider error. The sentinels live in `internal/search/errors.go` (not `internal/provider`) to avoid the import cycle: `provider` imports `search`, and `provider/errors.go` re-exports them as aliases so `errors.Is` works either way.
 
@@ -44,7 +44,7 @@ Context cancellation/deadline aborts the loop immediately and surfaces `ctx.Err(
 `internal/resilience.Wrap` stacks decorators **innermost-out as cache(breaker(retry(inner)))**:
 
 - `RetryProvider`: exponential backoff with full jitter (`[d/2, d]`). Retries on `ErrRateLimited` and generic errors; **does not** retry on `ErrBlocked` or context errors. Test hooks: `RetryOptions.sleep` and `RetryOptions.jitter` replace the real timer/RNG.
-- `CircuitBreaker`: per-provider `closed → open → half-open`. Single in-flight half-open trial; success closes, failure re-opens. Exposes `resilience.ErrCircuitOpen`.
+- `CircuitBreaker`: per-provider `closed → open → half-open`. An explicit block or final Retry-After opens it immediately. Single in-flight half-open trial; success closes, failure re-opens. Exposes `resilience.ErrCircuitOpen`.
 - `CachingProvider`: in-memory TTL map keyed by a stable key over query/count/country/language/safesearch/freshness/provider. `MaxEntries=1024` hard cap with lazy-expire-then-reset eviction. `TTL<=0` is a pass-through.
 
 Decorators implement `search.Provider` and forward `Name()` to the inner — important so the service's `ProviderNames()` map and the breaker key by the same identity.
@@ -89,7 +89,7 @@ Site-specific readers: `github.go` (repos + issues/PRs via the GitHub API; `gith
 
 Priority: flags > `SEARCH_MCP_*` env > `$HOME/.config/search-mcp/search-mcp.yaml`. Config search intentionally **does not** look in `.` so another project's `search-mcp.yaml` can't shadow the user's — use `--config <path>` to point at a project-local file. All keys are listed in `cmd/root.go` (both flag + `viper.BindPFlag` lines).
 
-`--providers` selects the keyless provider set (default `duckduckgo,yahoo` — Wikipedia in reserve only when the list is implicit); Google, Marginalia, and Mojeek are opt-in; keyed providers are still enabled by the presence of their API key. `keylessProviderSet` splits entries on commas because viper hands a `SEARCH_MCP_PROVIDERS` env var through as a single string, so `"a,b"` would otherwise arrive as a single unmatchable name. `--http-token` is mandatory when `--http` binds beyond loopback.
+`--providers` selects the keyless provider set (default `duckduckgo,yahoo` — Wikipedia in reserve only when the list is implicit); Google, Marginalia, and Mojeek are opt-in; Keyed providers run as sequential fallbacks before Wikipedia unless explicitly named or enabled for parallel search with `--paid-fanout`. `keylessProviderSet` splits entries on commas because viper hands a `SEARCH_MCP_PROVIDERS` env var through as a single string, so `"a,b"` would otherwise arrive as a single unmatchable name. `--http-token` is mandatory when `--http` binds beyond loopback.
 
 ## Conventions
 

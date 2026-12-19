@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/denysvitali/search-mcp/internal/search"
@@ -296,5 +297,53 @@ func TestDefaultProvidersAndExplicitOverride(t *testing.T) {
 	}
 	if got := svc.ProviderNames(); !reflect.DeepEqual(got, []string{"duckduckgo", "yahoo"}) {
 		t.Fatalf("explicit provider list must disable automatic reserve: %v", got)
+	}
+}
+
+func TestPaidSearchOnlyWhenNeeded(t *testing.T) {
+	for _, key := range []string{"KAGI_API_KEY", "EXA_API_KEY", "TAVILY_API_KEY", "SERPER_API_KEY", "SEARXNG_URL"} {
+		t.Setenv("SEARCH_MCP_"+key, "")
+	}
+	var billed atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/ddg":
+			if r.FormValue("q") == "blocked" {
+				w.WriteHeader(http.StatusAccepted)
+				_, _ = w.Write([]byte("anomaly.js"))
+				return
+			}
+			_, _ = w.Write([]byte(`<div class="results"><div class="result__body"><a class="result__a" href="https://example.org/free">Free</a></div></div>`))
+		case "/brave":
+			billed.Add(1)
+			_, _ = w.Write([]byte(`{"web":{"results":[{"title":"API","url":"https://example.org/paid"}]}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	t.Setenv("SEARCH_MCP_PROVIDERS", "duckduckgo")
+	t.Setenv("SEARCH_MCP_DUCKDUCKGO_ENDPOINT", srv.URL+"/ddg")
+	t.Setenv("SEARCH_MCP_BRAVE_ENDPOINT", srv.URL+"/brave")
+	t.Setenv("SEARCH_MCP_BRAVE_API_KEY", "test")
+	for _, tc := range []struct {
+		query, provider, fanout string
+		want                    int32
+	}{
+		{"normal", "", "false", 0},
+		{"blocked", "", "false", 1},
+		{"normal", "brave", "false", 1},
+		{"normal", "", "true", 1},
+	} {
+		billed.Store(0)
+		t.Setenv("SEARCH_MCP_PAID_FANOUT", tc.fanout)
+		svc, err := newSearchService(logrus.New())
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := svc.Search(t.Context(), search.Request{Query: tc.query, Provider: tc.provider})
+		if err != nil || len(resp.Results) == 0 || billed.Load() != tc.want {
+			t.Fatalf("%+v: billed %d, result %+v, err %v", tc, billed.Load(), resp, err)
+		}
 	}
 }

@@ -168,3 +168,28 @@ func TestBreaker_TracksMetricState(t *testing.T) {
 	_, _ = b.Search(context.Background(), search.Request{})
 	assertMetricState(0) // half-open trial succeeded and closed the breaker
 }
+
+func TestExplicitBlockPausesUntilTrial(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		wait time.Duration
+	}{{search.ErrBlocked, time.Minute}, {&search.RateLimitedError{RetryAfter: 2 * time.Minute}, 2 * time.Minute}} {
+		clk := &fakeClock{t: time.Unix(0, 0)}
+		stub := &stubProvider{errs: []error{tc.err, nil}}
+		b := NewCircuitBreaker(NewRetryProvider(stub, RetryOptions{MaxAttempts: 2}), BreakerOptions{Threshold: 5, Cooldown: time.Minute, now: clk.now})
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		_, err := b.Search(ctx, search.Request{})
+		cancel()
+		if !errors.Is(err, tc.err) || b.Status().CooldownRemaining != tc.wait {
+			t.Fatalf("got %v %+v", err, b.Status())
+		}
+		clk.advance(tc.wait - time.Second)
+		if _, err := b.Search(t.Context(), search.Request{}); !errors.Is(err, ErrCircuitOpen) {
+			t.Fatalf("premature trial: %v", err)
+		}
+		clk.advance(time.Second)
+		if _, err := b.Search(t.Context(), search.Request{}); err != nil || stub.callCount() != 2 || b.Status().State != "closed" {
+			t.Fatalf("recovery failed: %v", err)
+		}
+	}
+}

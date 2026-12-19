@@ -45,7 +45,7 @@ func (c *CircuitBreaker) Status() BreakerStatus {
 	switch c.state {
 	case stateOpen:
 		status.State = "open"
-		if remaining := c.opts.Cooldown - c.opts.now().Sub(c.openedAt); remaining > 0 {
+		if remaining := c.retryAt.Sub(c.opts.now()); remaining > 0 {
 			status.CooldownRemaining = remaining
 		}
 	case stateHalfOpen:

@@ -39,7 +39,6 @@ type RetryOptions struct {
 type RetryProvider struct {
 	inner search.Provider
 	opts  RetryOptions
-	rng   *rand.Rand
 }
 
 // NewRetryProvider wraps inner with retry behaviour.
@@ -53,9 +52,6 @@ func NewRetryProvider(inner search.Provider, opts RetryOptions) *RetryProvider {
 	return &RetryProvider{
 		inner: inner,
 		opts:  opts,
-		// Seeded per-instance; jitter does not need to be cryptographically
-		// strong and tests inject their own deterministic hooks.
-		rng: rand.New(rand.NewSource(time.Now().UnixNano())), //nolint:gosec // backoff jitter is not security-sensitive
 	}
 }
 
@@ -93,7 +89,11 @@ func (r *RetryProvider) Search(ctx context.Context, req search.Request) (search.
 		// capped so a hostile header cannot stall the caller.
 		var rateLimited *search.RateLimitedError
 		if errors.As(err, &rateLimited) && rateLimited.RetryAfter > 0 {
-			delay = min(rateLimited.RetryAfter, maxRetryAfterWait)
+			if deadline, ok := ctx.Deadline(); rateLimited.RetryAfter > maxRetryAfterWait || (ok && rateLimited.RetryAfter >= time.Until(deadline)) {
+				// No retry can fit. Leave time for other providers.
+				return search.Response{}, err
+			}
+			delay = rateLimited.RetryAfter
 		}
 		if err := r.sleepCtx(ctx, delay); err != nil {
 			// Context expired during backoff: return the last provider error so
@@ -147,7 +147,7 @@ func (r *RetryProvider) fullJitter(d time.Duration) time.Duration {
 		return 0
 	}
 	half := d / 2
-	return half + time.Duration(r.rng.Int63n(int64(d-half)+1))
+	return half + time.Duration(rand.Int63n(int64(d-half)+1)) //nolint:gosec // Non-security jitter shared across concurrent requests.
 }
 
 // sleepCtx waits for d or until ctx is done, whichever comes first.

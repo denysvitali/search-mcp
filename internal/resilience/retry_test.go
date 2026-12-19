@@ -179,25 +179,14 @@ func TestRetry_HonorsRetryAfterHint(t *testing.T) {
 	}
 }
 
-func TestRetry_CapsHostileRetryAfter(t *testing.T) {
-	rateLimited := fmt.Errorf("mojeek: %w", &search.RateLimitedError{RetryAfter: time.Hour})
+func TestRetryDeclinesLongWait(t *testing.T) {
+	rateLimited := &search.RateLimitedError{RetryAfter: time.Hour}
 	stub := &stubProvider{errs: []error{rateLimited, nil}}
-
-	var slept []time.Duration
-	r := NewRetryProvider(stub, RetryOptions{
-		MaxAttempts: 2,
-		BaseDelay:   time.Millisecond,
-		sleep: func(ctx context.Context, d time.Duration) error {
-			slept = append(slept, d)
-			return ctx.Err()
-		},
-		jitter: func(d time.Duration) time.Duration { return d },
-	})
-
-	if _, err := r.Search(context.Background(), search.Request{Query: "x"}); err != nil {
-		t.Fatalf("Search: %v", err)
-	}
-	if len(slept) != 1 || slept[0] != maxRetryAfterWait {
-		t.Fatalf("slept = %v, want capped %s", slept, maxRetryAfterWait)
+	r := NewRetryProvider(stub, RetryOptions{MaxAttempts: 2, sleep: func(context.Context, time.Duration) error {
+		t.Fatal("should fall back immediately")
+		return nil
+	}})
+	if _, err := r.Search(t.Context(), search.Request{Query: "x"}); !errors.Is(err, search.ErrRateLimited) || stub.callCount() != 1 {
+		t.Fatalf("expected one throttled call, got %d calls, err %v", stub.callCount(), err)
 	}
 }

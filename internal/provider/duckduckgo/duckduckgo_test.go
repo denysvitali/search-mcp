@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/denysvitali/search-mcp/internal/provider"
 	"github.com/denysvitali/search-mcp/internal/search"
@@ -247,5 +248,39 @@ func TestDuckDuckGoSearchPropagatesExtraHeaders(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestDuckResultCanQuoteChallengeText(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(strings.Replace(duckFixture, "Example DDG Result", "How to handle unusual traffic", 1)))
+	}))
+	defer srv.Close()
+	resp, err := NewDuckDuckGo(srv.URL).Search(t.Context(), search.Request{Query: "unusual traffic"})
+	if err != nil || len(resp.Results) != 1 {
+		t.Fatalf("valid results rejected: %+v %v", resp, err)
+	}
+}
+
+func TestDuckRedirectPreservesTargetEncoding(t *testing.T) {
+	for _, prefix := range []string{"/l/", "//duckduckgo.com/l/"} {
+		got := unwrapDuckURL(prefix + "?uddg=https%3A%2F%2Fexample.org%2Fa%252Fb%3Fq%3DC%2B%2B")
+		if got != "https://example.org/a%2Fb?q=C++" {
+			t.Errorf("redirect corrupted: %q", got)
+		}
+	}
+}
+
+func TestDuckRateLimitBeforeChallengeText(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Retry-After", "90")
+		w.WriteHeader(429)
+		_, _ = w.Write([]byte("verify you are human"))
+	}))
+	defer srv.Close()
+	_, err := NewDuckDuckGo(srv.URL).Search(t.Context(), search.Request{Query: "test"})
+	var limited *search.RateLimitedError
+	if !errors.As(err, &limited) || limited.RetryAfter != 90*time.Second {
+		t.Fatalf("missing retry hint: %v", err)
 	}
 }
