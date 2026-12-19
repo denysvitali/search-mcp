@@ -98,7 +98,7 @@ func init() {
 	rootCmd.PersistentFlags().Duration("read-timeout", 30*time.Second, "maximum time for one web_read or read_pdf request")
 	rootCmd.PersistentFlags().Int("retry-max-attempts", 3, "max attempts per provider on transient failures")
 	rootCmd.PersistentFlags().Duration("retry-base-delay", 200*time.Millisecond, "base delay for retry exponential backoff")
-	rootCmd.PersistentFlags().Int("breaker-threshold", 5, "consecutive failures before a provider's circuit opens")
+	rootCmd.PersistentFlags().Int("breaker-threshold", 2, "consecutive failures before a provider's circuit opens")
 	rootCmd.PersistentFlags().Duration("breaker-cooldown", 30*time.Second, "open-circuit cooldown before a half-open trial")
 	rootCmd.PersistentFlags().Duration("cache-ttl", 5*time.Minute, "in-memory result cache TTL (0 disables caching)")
 	rootCmd.PersistentFlags().Duration("web-cache-ttl", 15*time.Minute, "in-memory web_read page cache TTL (0 disables caching)")
@@ -212,8 +212,7 @@ func newLogger() logrus.FieldLogger {
 // defaultKeylessProviders is the no-API-key provider set enabled out of the box.
 //
 // Google is opt-in: it answers many datacenter IPs with a JavaScript challenge.
-// Bing is opt-in: live CLI probes found empty or unrelated organic results for
-// ordinary queries, which are worse than an explicit provider failure.
+// Bing sometimes returns unrelated rows. Keep it opt-in.
 // Mojeek is deliberately absent: it answers a datacenter IP with an HTTP 200
 // captcha page regardless of User-Agent, so leaving it on costs a wasted round
 // trip on every search while contributing nothing. It stays available via
@@ -245,18 +244,25 @@ func keylessProviderSet() (map[string]bool, error) {
 	return set, nil
 }
 
-func newSearchService(logger logrus.FieldLogger) (*search.Service, error) {
-	resilienceCfg := resilience.Config{
+func resilienceConfig() resilience.Config {
+	return resilience.Config{
 		RetryMaxAttempts: viper.GetInt("retry_max_attempts"),
 		RetryBaseDelay:   viper.GetDuration("retry_base_delay"),
 		BreakerThreshold: viper.GetInt("breaker_threshold"),
 		BreakerCooldown:  viper.GetDuration("breaker_cooldown"),
 		CacheTTL:         viper.GetDuration("cache_ttl"),
 	}
+}
 
+func newSearchService(logger logrus.FieldLogger) (*search.Service, error) {
 	enabledKeyless, err := keylessProviderSet()
 	if err != nil {
 		return nil, err
+	}
+	reserve := ""
+	if !viper.IsSet("providers") {
+		reserve = "wikipedia"
+		enabledKeyless[reserve] = true
 	}
 	configured := []struct {
 		name, key, endpoint string
@@ -288,9 +294,18 @@ func newSearchService(logger logrus.FieldLogger) (*search.Service, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%s provider: %w", cfg.name, err)
 		}
-		providers = append(providers, resilience.Wrap(p, resilienceCfg))
+		providers = append(providers, p)
+	}
+	return buildService(logger, providers, reserve)
+}
+
+func buildService(logger logrus.FieldLogger, providers []search.Provider, reserve string) (*search.Service, error) {
+	cfg := resilienceConfig()
+	for i, p := range providers {
+		providers[i] = resilience.Wrap(p, cfg)
 	}
 	return search.NewServiceWithOptions(providers, search.ServiceOptions{
+		Reserve:           reserve,
 		RequestsPerSecond: viper.GetFloat64("rate_rps"),
 		Burst:             viper.GetInt("rate_burst"),
 		ProviderTimeout:   viper.GetDuration("provider_timeout"),

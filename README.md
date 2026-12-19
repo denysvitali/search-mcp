@@ -6,14 +6,15 @@ questions, news, technical topics, and any other ordinary web query.
 ```sh
 search-mcp search "best time to visit Kyoto in autumn"
 search-mcp search "how to remove coffee stains from cotton" --count 5
+search-mcp images "red panda" --count 3
 search-mcp serve
 ```
 
-These commands search the web through **DuckDuckGo + Yahoo**, with no signup,
+Web searches run through **DuckDuckGo + Yahoo**, with no signup,
 API key, or payment. Their HTML results are merged, and if one engine blocks
 the request, results from the other are still returned. Scrapers are best effort.
-Hacker News, Stack Overflow, Crossref, and Wikipedia are optional specialist
-indexes; they are **not enabled by default**.
+Wikipedia is a last resort when the web engines return no usable hits.
+Hacker News, Stack Overflow and Crossref are opt-in.
 
 For a general-web API instead of scraping, you can add a **free Serper or
 Tavily key**. Serper supplies Google organic results; Tavily supports general
@@ -30,17 +31,15 @@ registration and builds only the providers enabled by configuration.
 
 ### Free/keyless providers
 
-By default `duckduckgo` and `yahoo` are enabled. This default set uses
-browser-facing HTML pages only: no API key, subscription, or paid search API is
-required. Change the set with `--providers` (or `SEARCH_MCP_PROVIDERS`), e.g.
+By default `duckduckgo` and `yahoo` run in parallel. Wikipedia receives the query only if no usable results survive, including after domain filtering. Setting `--providers` explicitly disables this automatic fallback. No API key or subscription is required. Change the set with `--providers` (or `SEARCH_MCP_PROVIDERS`), e.g.
 `--providers duckduckgo,yahoo`.
 
 - `duckduckgo`: scrapes `https://html.duckduckgo.com/html/` (the same endpoint the DuckDuckGo web UI uses). DDG aggressively rate-limits datacenter IPs and serves an anomaly/captcha page after a few requests; the provider detects this and reports it as blocked so the search falls back. Its HTML endpoint returns about ten results per page and its next-page cursor is bot-gated, so it does not paginate.
-- `bing`: scrapes Bing's browser-facing HTML results page, unwraps Bing click redirects, maps country/language/safe-search/freshness filters, and pages up to three pages. It is opt-in because live CLI probes found empty or unrelated organic results on ordinary queries. The provider rejects obviously unrelated results as a block instead of merging them into the answer.
+- `bing`: scrapes Bing's browser-facing HTML results page, unwraps Bing click redirects, maps country/language/safe-search/freshness filters, and pages up to three pages. Include it explicitly in `--providers` to search it alongside the other engines. The provider rejects obviously unrelated results as a block instead of merging them into the answer.
 - `google`: scrapes Google's browser-facing HTML results page, including `/url` click redirects and common snippets. It is **opt-in** because Google challenges hosted/datacenter IPs more aggressively: enable it with `--providers duckduckgo,bing,google,yahoo` when it works well from your network.
 - `yahoo`: scrapes Yahoo's public HTML results. Tracking links are unwrapped to their destination URLs, snippet date prefixes (including relative ages such as "15 hours ago", resolved to a UTC date) are lifted into `published`, and it pages via the `b` offset (up to three pages) to satisfy larger `count` values. `--freshness day|week|month` maps to Yahoo's time filter (there is no past-year window), and `--language` also sets a matching `Accept-Language`.
-- `marginalia`: uses the public keyless JSON endpoint `https://api.marginalia.nu/public/search` as an optional independent fallback. It favours small, text-heavy, non-SEO-optimised sites and returns twenty results in one call. It is not in the default set because the default path is intentionally HTML-only.
-- `wikipedia`: uses Wikipedia's public MediaWiki search API, with no key. It is useful for encyclopedic topics and supports `language` by searching that language's Wikipedia. Enable it with `--providers duckduckgo,yahoo,wikipedia`. It is opt-in because its encyclopedia index is a poor fit for general web and recent-news queries.
+- `marginalia`: uses the public keyless JSON endpoint `https://api.marginalia.nu/public/search` as an optional independent fallback. It favours small, text-heavy, non-SEO-optimised sites and returns twenty results in one call.
+- `wikipedia`: uses Wikipedia's public MediaWiki search API, with no key. It is useful for encyclopedic topics and supports `language` by searching that language's Wikipedia. Use `--providers duckduckgo,yahoo,wikipedia` to include it in the initial search. By default it only runs as a fallback. Its encyclopedia index has limited coverage of recent news.
 - `mojeek`: scrapes `https://www.mojeek.com/search`. **Not enabled by default** — Mojeek currently answers datacenter IPs with an HTTP 200 captcha page regardless of User-Agent, so it costs a round trip while returning nothing. Re-enable it with `--providers duckduckgo,yahoo,mojeek` if your IP is served normally.
 
 ### General web with a free API key
@@ -158,7 +157,7 @@ batch_timeout: 60s
 read_timeout: 30s
 retry_max_attempts: 3
 retry_base_delay: 200ms
-breaker_threshold: 5
+breaker_threshold: 2
 breaker_cooldown: 30s
 cache_ttl: 5m
 web_cache_ttl: 15m
@@ -213,14 +212,26 @@ maximum 50); negative counts or host limits are rejected.
 Every provider here fails independently and often, so the defaults are built
 around surviving that:
 
-- **Fan-out by default.** With no `--provider`, a query goes to every configured provider in parallel and the rankings are merged with reciprocal rank fusion, deduplicating by normalized URL. Providers that fail are reported in the response's `degraded` list rather than silently thinning the results, so a short result set is never mistaken for a healthy one. Results are cached in memory for `cache_ttl` to keep the extra load down. Specialist APIs are opt-in; the default general-web set remains free and keyless.
+- **Fan-out by default.** With no `--provider`, a query goes to the primary providers in parallel and the rankings are merged with reciprocal rank fusion, deduplicating by normalized URL. Providers that fail are reported in the response's `degraded` list rather than silently thinning the results, so a short result set is never mistaken for a healthy one. Results are cached in memory for `cache_ttl` to keep the extra load down. The default set remains free and keyless.
 - **Fallback on any failure.** When you do name a provider, a failure of any kind — anti-bot block, rate limit, open circuit breaker, upstream 5xx, transport error, markup parse failure — moves on to the next provider. Successful fallback responses preserve earlier provider failures in `degraded`. Only caller cancellation stops the chain. If every provider fails, the error names each one and its own reason.
 - **Soft blocks are real errors.** Providers detect challenge pages served with a 2xx status, and treat a missing results container as a block too. That way a captcha or a change to upstream markup surfaces as an error and trips the circuit breaker, instead of masquerading as "no results found".
-- **Per-provider decorators.** Transient failures are retried with exponential backoff up to `retry_max_attempts`; repeated failures trip a per-provider circuit breaker (`breaker_threshold` / `breaker_cooldown`); successful responses are cached when `cache_ttl > 0`.
+- **Per-provider decorators.** Transient failures are retried with exponential backoff up to `retry_max_attempts`; repeated failures trip a per-provider circuit breaker (`breaker_threshold` / `breaker_cooldown`); successful responses are cached when `cache_ttl > 0`. Concurrent identical requests share upstream work while caching is enabled. Cache hits and open circuits consume no provider tokens.
+
+## Image search
+
+Run `search-mcp images "red panda" --count 3` for JSON or call the MCP tool
+`image_search` with `{"query":"red panda","count":3}`. The default is 10
+results, capped at 50. Image queries go to Openverse and Wikimedia Commons
+independently of the web provider list. Each result has a direct `url` and,
+when available, a `thumbnail` and a `page_url` for checking attribution and
+license terms. The server returns metadata only. Openverse excludes mature
+results, but Commons has no equivalent filter. Web safe-search settings do
+not apply to images.
 
 ## MCP tools
 
 - `search` — run a query, fanning out across providers by default. `count` is best effort: free HTML backends carry roughly ten results per page and at most three pages. Supports domain filters and per-host limits. The response includes `degraded` when a provider was unavailable, including during fallback.
+- `image_search` — find images and source pages using the image providers above.
 - `search_batch` — run up to ten queries in parallel; returns an ordered `items` array with exactly one `{query, response}` or `{query, error}` entry per input query, including duplicates. Legacy `responses`/`errors` fields are retained for older clients, but the map cannot preserve duplicate query strings.
 - `web_read` — fetch a URL and return Markdown, with `max_length`/`start_index` for chunked reads, `query` to grep within the page, and `links` to list its links. Several hosts are pulled through their native APIs and rendered as structured Markdown: GitHub repos / issues / pull-requests / blobs, GitLab issues and merge requests, Gerrit changes, Gitiles trees and blobs, Reddit comment threads, Hacker News items, Lobsters stories, Stack Overflow questions, Wikipedia articles, arXiv abstracts, pkg.go.dev packages, and YouTube videos with public transcripts. Everything else is fetched as HTML and converted via `html-to-markdown`, with RSS/Atom, JSON and PDF handled by content type.
 - `read_pdf` — fetch a PDF and return selected page ranges or case-insensitive search matches with page numbers and optional line context. It never returns PDF bytes.

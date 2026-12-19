@@ -7,6 +7,7 @@ linters:
   default: standard
   enable:
     - bodyclose
+    - dupl
     - copyloopvar
     - errorlint
     - gocritic
@@ -19,6 +20,8 @@ linters:
     - unparam
     - whitespace
   settings:
+    dupl:
+      threshold: 55
     errcheck:
       exclude-functions:
         - (io.Closer).Close
@@ -36,9 +39,11 @@ linters:
   exclusions:
     rules:
       - path: _test\.go
+        # Keep independent fixtures readable.
         linters:
           - gosec
           - errcheck
+          - dupl
 
 formatters:
   enable:

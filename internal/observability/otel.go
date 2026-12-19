@@ -65,17 +65,12 @@ func Setup(ctx context.Context, cfg Config) (func(context.Context) error, error)
 		return nil, err
 	}
 
-	traceExporter, err := newTraceExporter(ctx, cfg)
+	traceExporter, metricExporter, err := newExporters(ctx, cfg)
 	if err != nil {
 		return nil, err
 	}
 	tracerProvider := trace.NewTracerProvider(trace.WithBatcher(traceExporter), trace.WithResource(res))
 	otel.SetTracerProvider(tracerProvider)
-
-	metricExporter, err := newMetricExporter(ctx, cfg)
-	if err != nil {
-		return nil, err
-	}
 	meterProvider := metric.NewMeterProvider(
 		metric.WithReader(metric.NewPeriodicReader(metricExporter, metric.WithInterval(cfg.MetricInterval))),
 		metric.WithResource(res),
@@ -87,32 +82,32 @@ func Setup(ctx context.Context, cfg Config) (func(context.Context) error, error)
 	}, nil
 }
 
-func newTraceExporter(ctx context.Context, cfg Config) (trace.SpanExporter, error) {
+func newExporters(ctx context.Context, cfg Config) (trace.SpanExporter, metric.Exporter, error) {
+	var tr trace.SpanExporter
+	var m metric.Exporter
+	var err error
 	switch cfg.Exporter {
 	case "otlp":
-		opts := []otlptracehttp.Option{}
+		var to []otlptracehttp.Option
+		var mo []otlpmetrichttp.Option
 		if cfg.Endpoint != "" {
-			opts = append(opts, otlptracehttp.WithEndpointURL(cfg.Endpoint))
+			to = append(to, otlptracehttp.WithEndpointURL(cfg.Endpoint))
+			mo = append(mo, otlpmetrichttp.WithEndpointURL(cfg.Endpoint))
 		}
-		return otlptracehttp.New(ctx, opts...)
-	case "stdout":
-		return stdouttrace.New(stdouttrace.WithWriter(cfg.Writer))
-	default:
-		return nil, fmt.Errorf("unknown otel exporter %q (want \"stdout\" or \"otlp\")", cfg.Exporter)
-	}
-}
-
-func newMetricExporter(ctx context.Context, cfg Config) (metric.Exporter, error) {
-	switch cfg.Exporter {
-	case "otlp":
-		opts := []otlpmetrichttp.Option{}
-		if cfg.Endpoint != "" {
-			opts = append(opts, otlpmetrichttp.WithEndpointURL(cfg.Endpoint))
+		tr, err = otlptracehttp.New(ctx, to...)
+		if err == nil {
+			m, err = otlpmetrichttp.New(ctx, mo...)
 		}
-		return otlpmetrichttp.New(ctx, opts...)
 	case "stdout":
-		return stdoutmetric.New(stdoutmetric.WithWriter(cfg.Writer))
+		tr, err = stdouttrace.New(stdouttrace.WithWriter(cfg.Writer))
+		if err == nil {
+			m, err = stdoutmetric.New(stdoutmetric.WithWriter(cfg.Writer))
+		}
 	default:
-		return nil, fmt.Errorf("unknown otel exporter %q (want \"stdout\" or \"otlp\")", cfg.Exporter)
+		return nil, nil, fmt.Errorf("unknown otel exporter %q (want stdout or otlp)", cfg.Exporter)
 	}
+	if err != nil && tr != nil {
+		err = errors.Join(err, tr.Shutdown(ctx))
+	}
+	return tr, m, err
 }

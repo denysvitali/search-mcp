@@ -32,11 +32,14 @@ type Service struct {
 	// providerTimeout bounds one provider attempt, including its rate-limit wait.
 	// A zero value disables the per-provider deadline.
 	providerTimeout time.Duration
+	reserve         string
 }
 
 // ServiceOptions configures a Service without forcing callers to grow the
 // positional NewService constructor every time a reliability knob is added.
 type ServiceOptions struct {
+	// Reserve participates only after the regular providers have no usable hits.
+	Reserve           string
 	RequestsPerSecond float64
 	Burst             int
 	ProviderTimeout   time.Duration
@@ -85,6 +88,7 @@ func NewServiceWithOptions(providers []Provider, opts ServiceOptions) (*Service,
 	}
 
 	s := &Service{
+		reserve:         opts.Reserve,
 		providers:       make(map[string]Provider, len(providers)),
 		limiters:        make(map[string]*rate.Limiter, len(providers)),
 		logger:          logger,
@@ -100,6 +104,9 @@ func NewServiceWithOptions(providers []Provider, opts ServiceOptions) (*Service,
 		s.limiters[name] = rate.NewLimiter(rate.Limit(requestsPerSecond), burst)
 	}
 
+	if s.reserve != "" && s.providers[s.reserve] == nil {
+		return nil, fmt.Errorf("unknown reserve provider %q", s.reserve)
+	}
 	return s, nil
 }
 
@@ -182,11 +189,14 @@ func (s *Service) Search(ctx context.Context, req Request) (Response, error) {
 	// through to the next provider.
 	order := []string{primary}
 	for _, name := range s.ProviderNames() {
-		if name != primary {
+		if name != primary && name != s.reserve {
 			order = append(order, name)
 		}
 	}
 
+	if s.reserve != "" && s.reserve != primary {
+		order = append(order, s.reserve)
+	}
 	var errs []error
 	var emptyResp *Response
 	hadError := false
@@ -201,6 +211,9 @@ func (s *Service) Search(ctx context.Context, req Request) (Response, error) {
 		attempt := req
 		attempt.Provider = name
 		resp, err := s.searchOne(ctx, span, attempt)
+		if ctx.Err() != nil {
+			return Response{}, ctx.Err()
+		}
 		if err == nil {
 			resp.Results = selectResults(resp.Results, req)
 		}
@@ -285,25 +298,27 @@ func (s *Service) searchOne(ctx context.Context, span trace.Span, req Request) (
 	}
 
 	start := time.Now()
-	if err := s.limiters[req.Provider].Wait(ctx); err != nil {
-		s.countRequest(ctx, req.Provider, "rate_limited")
-		return Response{}, err
-	}
-
 	attempt := req
 	attempt.Count = candidateCount(req)
 	// These options operate on merged results, never on provider/cache state.
 	attempt.IncludeDomains = nil
 	attempt.ExcludeDomains = nil
 	attempt.MaxPerHost = 0
-	resp, err := provider.Search(ctx, attempt)
+	rateLimited := false
+	resp, err := SearchLimited(ctx, provider, attempt, func(ctx context.Context) error {
+		err := s.limiters[req.Provider].Wait(ctx)
+		rateLimited = err != nil
+		return err
+	})
 	if err == nil {
 		resp.Query = req.Query
 		resp.Provider = req.Provider
 		resp.Results = fuseResults([]Response{resp}, attempt.Count)
 	}
 	status := "ok"
-	if err != nil {
+	if rateLimited {
+		status = "rate_limited"
+	} else if err != nil {
 		status = "error"
 		span.RecordError(err)
 	}

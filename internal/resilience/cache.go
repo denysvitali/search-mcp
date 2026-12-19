@@ -33,6 +33,11 @@ type cacheEntry struct {
 	expiresAt time.Time
 }
 
+type pendingCall struct {
+	done chan struct{}
+	err  error
+}
+
 // CachingProvider is an in-memory TTL cache around an inner provider. Only
 // successful responses are cached; errors are always propagated.
 type CachingProvider struct {
@@ -41,6 +46,7 @@ type CachingProvider struct {
 
 	mu      sync.Mutex
 	entries map[string]cacheEntry
+	pending map[string]*pendingCall
 }
 
 // NewCachingProvider wraps inner with a TTL cache. A non-positive TTL yields a
@@ -56,6 +62,7 @@ func NewCachingProvider(inner search.Provider, opts CacheOptions) *CachingProvid
 		inner:   inner,
 		opts:    opts,
 		entries: make(map[string]cacheEntry),
+		pending: make(map[string]*pendingCall),
 	}
 }
 
@@ -65,36 +72,63 @@ func (p *CachingProvider) Name() string { return p.inner.Name() }
 // Search returns a cached response when fresh, otherwise calls the inner
 // provider and caches a successful result.
 func (p *CachingProvider) Search(ctx context.Context, req search.Request) (search.Response, error) {
+	return p.SearchLimited(ctx, req, nil)
+}
+
+// SearchLimited reserves a token only for upstream work. Concurrent misses
+// wait for the owner to populate the cache, retaining their own deadlines.
+func (p *CachingProvider) SearchLimited(ctx context.Context, req search.Request, wait func(context.Context) error) (search.Response, error) {
 	if err := ctx.Err(); err != nil {
 		return search.Response{}, err
 	}
 	if p.opts.TTL <= 0 {
-		// Caching disabled: pass through.
-		return p.inner.Search(ctx, req)
+		return search.SearchLimited(ctx, p.inner, req, wait)
 	}
-
 	key := cacheKey(req)
-
-	if resp, ok := p.get(key); ok {
-		recordCacheEvent(ctx, p.Name(), "hit")
-		return resp, nil
+	for {
+		if err := ctx.Err(); err != nil {
+			return search.Response{}, err
+		}
+		p.mu.Lock()
+		if resp, ok := p.getLocked(key); ok {
+			p.mu.Unlock()
+			recordCacheEvent(ctx, p.Name(), "hit")
+			return resp, nil
+		}
+		call := p.pending[key]
+		if call == nil {
+			call = &pendingCall{done: make(chan struct{})}
+			p.pending[key] = call
+			p.mu.Unlock()
+			recordCacheEvent(ctx, p.Name(), "miss")
+			resp, err := search.SearchLimited(ctx, p.inner, req, wait)
+			if err == nil {
+				p.set(key, resp)
+			}
+			p.mu.Lock()
+			// A canceled owner should not fail other callers with time left.
+			if ctx.Err() == nil {
+				call.err = err
+			}
+			delete(p.pending, key)
+			close(call.done)
+			p.mu.Unlock()
+			return resp, err
+		}
+		p.mu.Unlock()
+		select {
+		case <-call.done:
+			if call.err != nil && ctx.Err() == nil {
+				return search.Response{}, call.err
+			}
+		case <-ctx.Done():
+			return search.Response{}, ctx.Err()
+		}
 	}
-	recordCacheEvent(ctx, p.Name(), "miss")
-
-	resp, err := p.inner.Search(ctx, req)
-	if err != nil {
-		// Never cache errors.
-		return search.Response{}, err
-	}
-	p.set(key, resp)
-	return resp, nil
 }
 
-// get returns a non-expired cached response, applying lazy expiry.
-func (p *CachingProvider) get(key string) (search.Response, bool) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-
+// getLocked returns a non-expired cached response, applying lazy expiry.
+func (p *CachingProvider) getLocked(key string) (search.Response, bool) {
 	entry, ok := p.entries[key]
 	if !ok {
 		return search.Response{}, false

@@ -59,41 +59,8 @@ func (b *Bing) Name() string { return "bing" }
 // endpoint is best effort: it usually yields ten rows per page and may return
 // fewer results when Bing changes ranking or challenges the caller.
 func (b *Bing) Search(ctx context.Context, req search.Request) (search.Response, error) {
-	count := req.Count
-	if count <= 0 {
-		count = 10
-	}
-
-	results := make([]search.Result, 0, min(count, bingPageSize*bingMaxPages))
-	seen := make(map[string]struct{}, count)
-	for page := 0; page < bingMaxPages && len(results) < count; page++ {
-		pageResults, err := b.searchPage(ctx, req, page)
-		if err != nil {
-			if page > 0 && len(results) > 0 {
-				break
-			}
-			return search.Response{}, err
-		}
-		if len(pageResults) == 0 {
-			break
-		}
-		for _, result := range pageResults {
-			key := search.NormalizeResultURL(result.URL)
-			if _, duplicate := seen[key]; duplicate {
-				continue
-			}
-			seen[key] = struct{}{}
-			results = append(results, result)
-			if len(results) >= count {
-				break
-			}
-		}
-		if len(pageResults) < bingPageSize {
-			break
-		}
-	}
-
-	return search.Response{Query: req.Query, Provider: b.Name(), Results: results}, nil
+	pages := common.Pages{Limit: bingMaxPages, FullSize: bingPageSize, Fetch: b.searchPage}
+	return pages.Search(ctx, b.Name(), req)
 }
 
 func (b *Bing) searchPage(ctx context.Context, req search.Request, page int) ([]search.Result, error) {

@@ -11,16 +11,8 @@ import (
 
 // batchSearchArgs is the typed input for the search_batch tool.
 type batchSearchArgs struct {
-	Queries        []string `json:"queries" jsonschema:"Search queries to run in parallel, maximum 10"`
-	Provider       string   `json:"provider,omitempty" jsonschema:"Configured provider name. Omit (recommended) to fan out to every configured provider and merge their rankings; name one only to target a specific backend."`
-	Count          *int     `json:"count,omitempty" jsonschema:"Best-effort maximum number of results per query, up to 50. Keyless HTML backends carry about ten results per page, so large values may return fewer."`
-	Country        string   `json:"country,omitempty" jsonschema:"Provider country code"`
-	Language       string   `json:"language,omitempty" jsonschema:"Provider language code"`
-	SafeSearch     string   `json:"safe_search,omitempty" jsonschema:"Provider safe search mode"`
-	Freshness      string   `json:"freshness,omitempty" jsonschema:"Provider freshness filter"`
-	IncludeDomains []string `json:"include_domains,omitempty" jsonschema:"Only return results from these hostnames and subdomains. Applied locally; count is best effort. An empty array clears the configured filter."`
-	ExcludeDomains []string `json:"exclude_domains,omitempty" jsonschema:"Exclude results from these hostnames and subdomains. An empty array clears the configured filter."`
-	MaxPerHost     *int     `json:"max_per_host,omitempty" jsonschema:"Maximum results per hostname; 0 disables the limit. Use 2 for source diversity."`
+	Queries []string `json:"queries" jsonschema:"Search queries to run in parallel, maximum 10"`
+	SearchOptions
 }
 
 // batchSearchItem preserves one outcome for every input query, including

@@ -14,8 +14,8 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
-// AllProviders is the reserved provider name that fans a query out to every
-// configured provider concurrently and merges the results.
+// AllProviders is the reserved provider name that fans a query out to the
+// primary providers concurrently and merges the results.
 const AllProviders = "all"
 
 // rrfK is the reciprocal-rank-fusion constant; 60 is the standard value from
@@ -27,6 +27,9 @@ const rrfK = 60
 // that fail are skipped; the call only errors when every provider fails.
 func (s *Service) searchAll(ctx context.Context, span trace.Span, req Request) (Response, error) {
 	names := s.ProviderNames()
+	if i := slices.Index(names, s.reserve); i >= 0 {
+		names = slices.Delete(names, i, i+1)
+	}
 	span.SetAttributes(attribute.Bool("search.fanout", true))
 
 	type outcome struct {
@@ -38,14 +41,12 @@ func (s *Service) searchAll(ctx context.Context, span trace.Span, req Request) (
 
 	var wg sync.WaitGroup
 	for i, name := range names {
-		wg.Add(1)
-		go func(i int, name string) {
-			defer wg.Done()
+		wg.Go(func() {
 			attempt := req
 			attempt.Provider = name
 			resp, err := s.searchOne(ctx, span, attempt)
 			outcomes[i] = outcome{name: name, resp: resp, err: err}
-		}(i, name)
+		})
 	}
 	wg.Wait()
 
@@ -56,14 +57,36 @@ func (s *Service) searchAll(ctx context.Context, span trace.Span, req Request) (
 	var responses []Response
 	var errs []error
 	var degraded []ProviderFailure
-	for _, o := range outcomes {
+	collect := func(o outcome) {
 		if o.err != nil {
 			s.logger.WithError(o.err).WithField("provider", o.name).Warn("provider failed during fan-out")
 			errs = append(errs, fmt.Errorf("%s: %w", o.name, o.err))
 			degraded = append(degraded, ProviderFailure{Provider: o.name, Error: o.err.Error()})
-			continue
+			return
 		}
 		responses = append(responses, o.resp)
+	}
+	for _, o := range outcomes {
+		collect(o)
+	}
+	var merged []Result
+	if len(responses) == 1 {
+		// searchOne already normalized and deduplicated this ranking.
+		merged = selectResults(responses[0].Results, req)
+	} else {
+		merged = selectResults(fuseResults(responses, 0), req)
+	}
+	if len(merged) == 0 && s.reserve != "" {
+		attempt := req
+		attempt.Provider = s.reserve
+		resp, err := s.searchOne(ctx, span, attempt)
+		if ctx.Err() != nil {
+			return Response{}, ctx.Err()
+		}
+		collect(outcome{name: s.reserve, resp: resp, err: err})
+		if err == nil {
+			merged = selectResults(resp.Results, req)
+		}
 	}
 	if len(responses) == 0 {
 		return Response{}, joinProviderErrors(errs)
@@ -72,7 +95,6 @@ func (s *Service) searchAll(ctx context.Context, span trace.Span, req Request) (
 		span.SetAttributes(attribute.Int("search.fanout.degraded", len(degraded)))
 	}
 
-	merged := selectResults(fuseResults(responses, 0), req)
 	return Response{Query: req.Query, Provider: AllProviders, Results: merged, Degraded: degraded}, nil
 }
 
@@ -112,7 +134,7 @@ func fuseResults(responses []Response, count int) []Result {
 				// valuable hit.
 				result.Title = result.URL
 			}
-			key := normalizeResultURL(result.URL)
+			key := normalizedURL(parsed)
 			if result.Source == "" {
 				result.Source = resp.Provider
 			}
@@ -171,6 +193,10 @@ func NormalizeResultURL(raw string) string {
 	if err != nil || u.Host == "" {
 		return strings.ToLower(raw)
 	}
+	return normalizedURL(u)
+}
+
+func normalizedURL(u *url.URL) string {
 	u.Scheme = "https"
 	host := strings.ToLower(u.Hostname())
 	host = strings.TrimPrefix(host, "www.")

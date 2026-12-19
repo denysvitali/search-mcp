@@ -277,7 +277,7 @@ func TestFreeSpecialistProvidersConfiguredWithoutKeys(t *testing.T) {
 	}
 }
 
-func TestDefaultProvidersAreGeneralWeb(t *testing.T) {
+func TestDefaultProvidersAndExplicitOverride(t *testing.T) {
 	t.Setenv("SEARCH_MCP_PROVIDERS", "")
 	for _, key := range []string{"BRAVE_API_KEY", "KAGI_API_KEY", "EXA_API_KEY", "TAVILY_API_KEY", "SERPER_API_KEY", "SEARXNG_URL"} {
 		t.Setenv("SEARCH_MCP_"+key, "")
@@ -286,7 +286,15 @@ func TestDefaultProvidersAreGeneralWeb(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if got := svc.ProviderNames(); !reflect.DeepEqual(got, []string{"duckduckgo", "wikipedia", "yahoo"}) {
+		t.Fatalf("default providers: %v", got)
+	}
+	t.Setenv("SEARCH_MCP_PROVIDERS", "duckduckgo,yahoo")
+	svc, err = newSearchService(logrus.New())
+	if err != nil {
+		t.Fatal(err)
+	}
 	if got := svc.ProviderNames(); !reflect.DeepEqual(got, []string{"duckduckgo", "yahoo"}) {
-		t.Fatalf("default general web providers: %v", got)
+		t.Fatalf("explicit provider list must disable automatic reserve: %v", got)
 	}
 }

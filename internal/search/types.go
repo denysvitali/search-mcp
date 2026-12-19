@@ -18,6 +18,8 @@ type Request struct {
 }
 
 type Result struct {
+	Thumbnail   string `json:"thumbnail,omitempty"`
+	PageURL     string `json:"page_url,omitempty"`
 	Title       string `json:"title"`
 	URL         string `json:"url"`
 	Description string `json:"description,omitempty"`
@@ -45,4 +47,20 @@ type Response struct {
 type Provider interface {
 	Name() string
 	Search(ctx context.Context, req Request) (Response, error)
+}
+
+// SearchLimited lets cache hits and open circuits finish without consuming
+// upstream capacity. Decorators forward the same wait function on a miss.
+func SearchLimited(ctx context.Context, p Provider, req Request, wait func(context.Context) error) (Response, error) {
+	if next, ok := p.(interface {
+		SearchLimited(context.Context, Request, func(context.Context) error) (Response, error)
+	}); ok {
+		return next.SearchLimited(ctx, req, wait)
+	}
+	if wait != nil {
+		if err := wait(ctx); err != nil {
+			return Response{}, err
+		}
+	}
+	return p.Search(ctx, req)
 }

@@ -7,7 +7,6 @@ import (
 	"os"
 
 	"github.com/denysvitali/search-mcp/internal/observability"
-	"github.com/denysvitali/search-mcp/internal/search"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 )
@@ -40,18 +39,7 @@ var searchCmd = &cobra.Command{
 		}
 		searchCtx, cancel := withConfiguredTimeout(ctx, viper.GetDuration("search_timeout"))
 		defer cancel()
-		resp, err := service.Search(searchCtx, search.Request{
-			Query:          args[0],
-			Provider:       viper.GetString("provider"),
-			Count:          count,
-			Country:        viper.GetString("country"),
-			Language:       viper.GetString("language"),
-			SafeSearch:     viper.GetString("safe_search"),
-			Freshness:      viper.GetString("freshness"),
-			IncludeDomains: viper.GetStringSlice("include_domains"),
-			ExcludeDomains: viper.GetStringSlice("exclude_domains"),
-			MaxPerHost:     viper.GetInt("max_per_host"),
-		})
+		resp, err := service.Search(searchCtx, SearchOptions{}.request(args[0], count))
 		if err != nil {
 			return err
 		}

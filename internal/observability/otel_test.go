@@ -41,12 +41,3 @@ func TestSetupUnknownExporter(t *testing.T) {
 		t.Fatal("expected error for unknown exporter")
 	}
 }
-
-func TestExporterConstructorsUnknown(t *testing.T) {
-	if _, err := newTraceExporter(context.Background(), Config{Exporter: "nope"}); err == nil {
-		t.Error("expected trace exporter error for unknown exporter")
-	}
-	if _, err := newMetricExporter(context.Background(), Config{Exporter: "nope"}); err == nil {
-		t.Error("expected metric exporter error for unknown exporter")
-	}
-}

@@ -153,3 +153,28 @@ func TestFuseResultsDropsInvalidURLsAndRepairsMissingTitles(t *testing.T) {
 		t.Fatalf("title = %q, want URL fallback %q", results[0].Title, results[0].URL)
 	}
 }
+
+func TestReserveOnlyAfterEmptySelection(t *testing.T) {
+	primary := &fanoutStub{name: "main", results: []Result{{URL: "https://example.org"}}}
+	reserve := &fanoutStub{name: "backup", results: []Result{{URL: "https://other.org"}}}
+	svc, err := NewServiceWithOptions([]Provider{primary, reserve}, ServiceOptions{Reserve: "backup", Burst: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := svc.Search(t.Context(), Request{Query: "test"})
+	if err != nil || len(resp.Results) != 1 || resp.Results[0].Source != "main" {
+		t.Fatalf("%+v %v", resp, err)
+	}
+	if tokens, _ := svc.RateLimitTokens("backup"); tokens != 5 {
+		t.Fatal("reserve was contacted")
+	}
+	resp, err = svc.Search(t.Context(), Request{Query: "test", IncludeDomains: []string{"other.org"}})
+	if err != nil || len(resp.Results) != 1 || resp.Results[0].Source != "backup" {
+		t.Fatalf("%+v %v", resp, err)
+	}
+	primary.err = ErrBlocked
+	resp, err = svc.Search(t.Context(), Request{Query: "test"})
+	if err != nil || len(resp.Results) != 1 || len(resp.Degraded) != 1 || resp.Degraded[0].Provider != "main" {
+		t.Fatalf("%+v %v", resp, err)
+	}
+}

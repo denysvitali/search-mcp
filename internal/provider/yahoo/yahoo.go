@@ -66,53 +66,13 @@ func (y *Yahoo) Name() string { return "yahoo" }
 // page only carries around eight organic rows, so without paging any request for
 // more than that silently came back short.
 func (y *Yahoo) Search(ctx context.Context, req search.Request) (search.Response, error) {
-	count := req.Count
-	if count <= 0 {
-		count = 10
-	}
-
-	var results []search.Result
-	seen := make(map[string]struct{}, count)
-	for page := 0; page < yahooMaxPages && len(results) < count; page++ {
-		if page > 0 {
-			select {
-			case <-ctx.Done():
-				return search.Response{}, ctx.Err()
-			case <-time.After(yahooPageDelay):
-			}
-		}
-
-		pageResults, err := y.searchPage(ctx, req, page, count)
-		if err != nil {
-			// Later pages are a bonus: keep whatever the earlier ones produced
-			// rather than failing a search that already has usable results.
-			if page > 0 && len(results) > 0 {
-				break
-			}
-			return search.Response{}, err
-		}
-		if len(pageResults) == 0 {
-			break
-		}
-		for _, r := range pageResults {
-			key := search.NormalizeResultURL(r.URL)
-			if _, dup := seen[key]; dup {
-				continue
-			}
-			seen[key] = struct{}{}
-			results = append(results, r)
-			if len(results) >= count {
-				break
-			}
-		}
-	}
-
-	return search.Response{Query: req.Query, Provider: y.Name(), Results: results}, nil
+	pages := common.Pages{Limit: yahooMaxPages, Delay: yahooPageDelay, Fetch: y.searchPage}
+	return pages.Search(ctx, y.Name(), req)
 }
 
 // searchPage fetches a single SERP. page is 0-based; Yahoo's `b` offset is
 // 1-based, so page 1 starts at b=11.
-func (y *Yahoo) searchPage(ctx context.Context, req search.Request, page, count int) ([]search.Result, error) {
+func (y *Yahoo) searchPage(ctx context.Context, req search.Request, page int) ([]search.Result, error) {
 	values := url.Values{"p": {req.Query}}
 	if req.Language != "" {
 		values.Set("vl", strings.ToLower(strings.TrimSpace(req.Language)))
@@ -161,7 +121,7 @@ func (y *Yahoo) searchPage(ctx context.Context, req search.Request, page, count 
 	if err != nil {
 		return nil, fmt.Errorf("parse yahoo html: %w", err)
 	}
-	results, found := extractYahooResults(doc, count)
+	results, found := extractYahooResults(doc, req.Count)
 	if !found {
 		return nil, common.ErrMissingResultsContainer("yahoo", "#web")
 	}

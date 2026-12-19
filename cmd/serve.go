@@ -40,6 +40,8 @@ const (
 func newMCPServer(service *searchdomain.Service) *mcp.Server {
 	s := mcp.NewServer(&mcp.Implementation{Name: "search-mcp", Version: version}, nil)
 
+	registerImageSearch(s)
+
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        toolSearch,
 		Description: "Search the web using configured providers. Omit provider to fan out and merge rankings; partial provider failures are returned in degraded.",
@@ -51,18 +53,7 @@ func newMCPServer(service *searchdomain.Service) *mcp.Server {
 		}
 		searchCtx, cancel := withConfiguredTimeout(ctx, viper.GetDuration("search_timeout"))
 		defer cancel()
-		resp, err := service.Search(searchCtx, searchdomain.Request{
-			Query:          args.Query,
-			Provider:       valueOrDefault(args.Provider, viper.GetString("provider")),
-			Count:          count,
-			Country:        valueOrDefault(args.Country, viper.GetString("country")),
-			Language:       valueOrDefault(args.Language, viper.GetString("language")),
-			SafeSearch:     valueOrDefault(args.SafeSearch, viper.GetString("safe_search")),
-			Freshness:      valueOrDefault(args.Freshness, viper.GetString("freshness")),
-			IncludeDomains: domainsOrDefault(args.IncludeDomains, "include_domains"),
-			ExcludeDomains: domainsOrDefault(args.ExcludeDomains, "exclude_domains"),
-			MaxPerHost:     intOrDefault(args.MaxPerHost, viper.GetInt("max_per_host")),
-		})
+		resp, err := service.Search(searchCtx, args.request(args.Query, count))
 		if err != nil {
 			return nil, searchdomain.Response{}, err
 		}
@@ -86,17 +77,7 @@ func newMCPServer(service *searchdomain.Service) *mcp.Server {
 		}
 		batchCtx, cancel := withConfiguredTimeout(ctx, viper.GetDuration("batch_timeout"))
 		defer cancel()
-		result := runBatchSearch(batchCtx, service, args.Queries, searchdomain.Request{
-			Provider:       valueOrDefault(args.Provider, viper.GetString("provider")),
-			Count:          count,
-			Country:        valueOrDefault(args.Country, viper.GetString("country")),
-			Language:       valueOrDefault(args.Language, viper.GetString("language")),
-			SafeSearch:     valueOrDefault(args.SafeSearch, viper.GetString("safe_search")),
-			Freshness:      valueOrDefault(args.Freshness, viper.GetString("freshness")),
-			IncludeDomains: domainsOrDefault(args.IncludeDomains, "include_domains"),
-			ExcludeDomains: domainsOrDefault(args.ExcludeDomains, "exclude_domains"),
-			MaxPerHost:     intOrDefault(args.MaxPerHost, viper.GetInt("max_per_host")),
-		})
+		result := runBatchSearch(batchCtx, service, args.Queries, args.request("", count))
 		return structuredResult(), result, nil
 	})
 

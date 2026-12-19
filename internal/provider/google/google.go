@@ -57,39 +57,8 @@ func (g *Google) Name() string { return "google" }
 // Search pages through at most three public HTML result pages. A successful
 // Google page may still contain fewer rows due to filters or regional layout.
 func (g *Google) Search(ctx context.Context, req search.Request) (search.Response, error) {
-	count := req.Count
-	if count <= 0 {
-		count = 10
-	}
-	results := make([]search.Result, 0, min(count, googlePageSize*googleMaxPages))
-	seen := make(map[string]struct{}, count)
-	for page := 0; page < googleMaxPages && len(results) < count; page++ {
-		pageResults, err := g.searchPage(ctx, req, page)
-		if err != nil {
-			if page > 0 && len(results) > 0 {
-				break
-			}
-			return search.Response{}, err
-		}
-		if len(pageResults) == 0 {
-			break
-		}
-		for _, result := range pageResults {
-			key := search.NormalizeResultURL(result.URL)
-			if _, duplicate := seen[key]; duplicate {
-				continue
-			}
-			seen[key] = struct{}{}
-			results = append(results, result)
-			if len(results) >= count {
-				break
-			}
-		}
-		if len(pageResults) < googlePageSize {
-			break
-		}
-	}
-	return search.Response{Query: req.Query, Provider: g.Name(), Results: results}, nil
+	pages := common.Pages{Limit: googleMaxPages, FullSize: googlePageSize, Fetch: g.searchPage}
+	return pages.Search(ctx, g.Name(), req)
 }
 
 func (g *Google) searchPage(ctx context.Context, req search.Request, page int) ([]search.Result, error) {

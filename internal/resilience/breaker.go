@@ -82,6 +82,10 @@ func (c *CircuitBreaker) Name() string { return c.inner.Name() }
 
 // Search proxies to the inner provider, applying circuit-breaker logic.
 func (c *CircuitBreaker) Search(ctx context.Context, req search.Request) (search.Response, error) {
+	return c.SearchLimited(ctx, req, nil)
+}
+
+func (c *CircuitBreaker) SearchLimited(ctx context.Context, req search.Request, wait func(context.Context) error) (search.Response, error) {
 	if err := ctx.Err(); err != nil {
 		return search.Response{}, err
 	}
@@ -90,6 +94,13 @@ func (c *CircuitBreaker) Search(ctx context.Context, req search.Request) (search
 		return search.Response{}, err
 	}
 
+	if wait != nil {
+		if err := wait(ctx); err != nil {
+			// Local throttling says nothing about provider health.
+			c.afterCall(generation, err, true)
+			return search.Response{}, err
+		}
+	}
 	resp, err := c.inner.Search(ctx, req)
 	c.afterCall(generation, err, errors.Is(ctx.Err(), context.Canceled))
 	if err != nil {

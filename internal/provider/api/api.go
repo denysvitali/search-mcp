@@ -37,7 +37,10 @@ type apiProvider struct {
 	keyErr                 error
 }
 
-func newAPIProvider(name, key, endpoint string) apiProvider {
+func newAPIProvider(name, key, endpoint string, override ...string) apiProvider {
+	if len(override) > 0 && override[0] != "" {
+		endpoint = override[0]
+	}
 	p := apiProvider{name: name, apiKey: key, endpoint: endpoint, client: common.NewHTTPClient()}
 	if strings.TrimSpace(key) == "" {
 		p.keyErr = fmt.Errorf("%s api key is required", name)
@@ -46,25 +49,13 @@ func newAPIProvider(name, key, endpoint string) apiProvider {
 }
 
 func NewKagi(key string, endpoint ...string) *Kagi {
-	target := kagiEndpoint
-	if len(endpoint) > 0 && endpoint[0] != "" {
-		target = endpoint[0]
-	}
-	return &Kagi{newAPIProvider("kagi", key, target)}
+	return &Kagi{newAPIProvider("kagi", key, kagiEndpoint, endpoint...)}
 }
 func NewExa(key string, endpoint ...string) *Exa {
-	target := exaEndpoint
-	if len(endpoint) > 0 && endpoint[0] != "" {
-		target = endpoint[0]
-	}
-	return &Exa{newAPIProvider("exa", key, target)}
+	return &Exa{newAPIProvider("exa", key, exaEndpoint, endpoint...)}
 }
 func NewTavily(key string, endpoint ...string) *Tavily {
-	target := tavilyEndpoint
-	if len(endpoint) > 0 && endpoint[0] != "" {
-		target = endpoint[0]
-	}
-	return &Tavily{newAPIProvider("tavily", key, target)}
+	return &Tavily{newAPIProvider("tavily", key, tavilyEndpoint, endpoint...)}
 }
 func NewKagiChecked(key string, endpoint ...string) (*Kagi, error) {
 	p := NewKagi(key, endpoint...)

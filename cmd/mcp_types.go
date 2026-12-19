@@ -3,6 +3,7 @@ package cmd
 import (
 	"fmt"
 
+	"github.com/denysvitali/search-mcp/internal/search"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/spf13/viper"
 )
@@ -10,8 +11,13 @@ import (
 // searchArgs is the typed input for the search tool; the SDK derives the
 // input schema from it and validates arguments before the handler runs.
 type searchArgs struct {
-	Query          string   `json:"query" jsonschema:"Search query"`
-	Provider       string   `json:"provider,omitempty" jsonschema:"Configured provider name. Omit (recommended) to fan out to every configured provider and merge their rankings, which is the most resilient option; name one only to target a specific backend."`
+	Query string `json:"query" jsonschema:"Search query"`
+	SearchOptions
+}
+
+// SearchOptions supplies optional overrides shared by single and batch searches.
+type SearchOptions struct {
+	Provider       string   `json:"provider,omitempty" jsonschema:"Configured provider name. Omit (recommended) to fan out to the primary providers and merge their rankings, which is the most resilient option; name one only to target a specific backend."`
 	Count          *int     `json:"count,omitempty" jsonschema:"Best-effort maximum number of results, up to 50. Keyless HTML backends carry about ten results per page and page three deep, so large values may return fewer."`
 	Country        string   `json:"country,omitempty" jsonschema:"Provider country code"`
 	Language       string   `json:"language,omitempty" jsonschema:"Provider language code"`
@@ -110,4 +116,19 @@ func clampPDFNumber(value, maximum int, name string) (int, error) {
 		return maximum, nil
 	}
 	return value, nil
+}
+
+func (args SearchOptions) request(query string, count int) search.Request {
+	return search.Request{
+		Query:          query,
+		Provider:       valueOrDefault(args.Provider, viper.GetString("provider")),
+		Count:          count,
+		Country:        valueOrDefault(args.Country, viper.GetString("country")),
+		Language:       valueOrDefault(args.Language, viper.GetString("language")),
+		SafeSearch:     valueOrDefault(args.SafeSearch, viper.GetString("safe_search")),
+		Freshness:      valueOrDefault(args.Freshness, viper.GetString("freshness")),
+		IncludeDomains: domainsOrDefault(args.IncludeDomains, "include_domains"),
+		ExcludeDomains: domainsOrDefault(args.ExcludeDomains, "exclude_domains"),
+		MaxPerHost:     intOrDefault(args.MaxPerHost, viper.GetInt("max_per_host")),
+	}
 }
