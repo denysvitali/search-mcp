@@ -16,6 +16,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Releases
 
+After CI passes on a push to `main`, `publish-main` publishes the multi-arch GHCR `:main` image using the same Dockerfile.
+
 Pushing a `v*` tag runs `.github/workflows/release.yml`: GoReleaser publishes archives, checksums and a changelog, and `dockers_v2` pushes a multi-arch (`linux/amd64`, `linux/arm64`) image to `ghcr.io/denysvitali/search-mcp:<version>` (plus `latest` for non-prerelease tags). The `Dockerfile` only copies the prebuilt binary (`${TARGETPLATFORM}/search-mcp`) onto distroless `static:nonroot`; it never compiles. Default `CMD` is `serve` (stdio, so run with `docker run -i`); for HTTP pass `serve --http 0.0.0.0:8080 --http-token ...`.
 
 ## Architecture

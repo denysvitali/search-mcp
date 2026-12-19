@@ -27,6 +27,17 @@ Provider implementations live in dedicated packages under `internal/provider/`
 its constructor from `init()`; the command imports the packages for
 registration and builds only the providers enabled by configuration.
 
+## Docker
+
+Pull the latest successful build of `main` and run the MCP server over stdio.
+
+```sh
+docker run --pull=always --rm -i ghcr.io/denysvitali/search-mcp:main
+```
+
+The image supports Linux on amd64 and arm64. Use `latest` for stable releases
+or pin a digest for reproducible deployments.
+
 ## Providers
 
 ### Free/keyless providers
